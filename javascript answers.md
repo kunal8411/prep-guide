@@ -1338,6 +1338,20 @@ const ids = idGenerator();
 ids.next().value; // 1
 ids.next().value; // 2
 ```
+```js
+function* numberGenerator() {
+  yield {name:"test"}; // Pauses here on first .next()
+  yield 2; // Pauses here on second .next()
+  return 3; // Finishes on third .next()
+}
+
+const gen = numberGenerator();
+
+console.log(gen.next()); // { value: { name: 'test' }, done: false }
+console.log(gen.next()); // { value: 2, done: false }
+console.log(gen.next()); // { value: 3, done: true }
+console.log(gen.next()); // { value: undefined, done: true }
+```
 Uses: lazy or infinite sequences, custom iterables, pipelines over large data, redux-saga. Async generators (`async function*` with `for await...of`) suit streaming and paginated APIs.
 
 **Tricky: two-way communication**
