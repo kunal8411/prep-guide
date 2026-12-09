@@ -1328,6 +1328,7 @@ const range = {
 
 ### Generators
 A `function*` can **pause** at each `yield` and resume later. Calling it returns an iterator; nothing runs until `next()` is called.
+generator function in JavaScript is a special type of function that can pause its execution midway and resume later from the exact point where it stopped. Unlike regular functions that run from start to finish and return a single value, a generator yields multiple values one at a time on demand.
 ```js
 function* idGenerator() {
   let id = 1;
