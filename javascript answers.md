@@ -969,6 +969,137 @@ When to use which:
 - **`race`:** timeouts.
 - **`any`:** the fastest successful source (mirrors, fallbacks).
 
+
+# Promise Combinators Deep Dive: `Promise.all`, `Promise.allSettled`, `Promise.race`, `Promise.any`
+
+All four combinators take an iterable of promises/values and return a single `Promise`. They differ in **when they settle**, **what they resolve/reject with**, **how they handle early failure vs. full completion**, and **what happens on an empty input (`[]`)**.
+
+---
+
+## Quick Reference Matrix
+
+| Combinator | Settles When | Resolves With | Rejects With | Empty Array `[]` |
+| :--- | :--- | :--- | :--- | :--- |
+| `Promise.all` | All fulfil, or the first rejects (fail fast) | Array of values, in input order | First rejection `reason` | Resolves `[]` |
+| `Promise.allSettled` | All settle; never rejects | `[{ status: 'fulfilled', value }, { status: 'rejected', reason }]` | Never rejects | Resolves `[]` |
+| `Promise.race` | First to settle, fulfilled or rejected | That `value` | That `reason` | Stays pending forever |
+| `Promise.any` | First to fulfil; rejects only if all reject | That `value` | `AggregateError` (`.errors` array) | Rejects with `AggregateError` |
+
+---
+
+## 1. `Promise.all` — All Must Fulfil (Fail Fast)
+
+### Mechanics
+* **Settlement:** Resolves once **every** input promise fulfils. Rejects **immediately** as soon as **any single** input promise rejects.
+* **Result ordering:** Preserves **input order**, not completion order. Even if `p2` resolves in `10ms` and `p1` resolves in `100ms`, `results[0]` is `p1`'s value and `results[1]` is `p2`'s value.
+* **Empty iterable (`[]`):** Resolves immediately to `[]` because vacuously no promise rejected.
+* **Non-promise items:** Values like `123` or `{ ok: true }` are normalized via `Promise.resolve(item)` and resolve to themselves.
+
+### Code Example
+```js
+const p1 = new Promise((res) => setTimeout(() => res("first"), 100));
+const p2 = Promise.resolve("second");
+
+const results = await Promise.all([p1, p2]);
+console.log(results); // ["first", "second"]
+```
+
+### Gotchas & Trade-offs
+* **Fail-fast does NOT cancel other promises:** If `p1` rejects after `20ms`, `Promise.all` rejects immediately, but `p2` and `p3` continue running in the background. Use `AbortController` if you need to cancel in-flight requests.
+* **Unhandled rejections:** If `p1` fails fast and `p2` later rejects on its own, make sure `p2` has error handling so it does not trigger an unhandled rejection error.
+
+---
+
+## 2. `Promise.allSettled` — Wait for Every Outcome
+
+### Mechanics
+* **Settlement:** Waits until **every** input promise has settled (either fulfilled or rejected). It **never rejects**.
+* **Result shape:** Returns an array of outcome objects in **input order**:
+  * `{ status: "fulfilled", value }`
+  * `{ status: "rejected", reason }`
+* **Empty iterable (`[]`):** Resolves immediately to `[]`.
+
+### Code Example
+```js
+const outcomes = await Promise.allSettled([
+  Promise.resolve("ok"),
+  Promise.reject(new Error("boom")),
+]);
+
+console.log(outcomes);
+// [
+//   { status: "fulfilled", value: "ok" },
+//   { status: "rejected", reason: Error: boom }
+// ]
+```
+
+### Gotchas & Trade-offs
+* **Latency is bounded by the slowest task:** Even if half the promises fail in `5ms`, `Promise.allSettled` still waits for the slowest promise to finish.
+* **Great for partial-success workflows:** Ideal for batch updates, secondary enrichment calls, or fan-out notifications where one failure should not abort the rest.
+
+---
+
+## 3. `Promise.race` — First Settlement Wins (Fulfil or Reject)
+
+### Mechanics
+* **Settlement:** Settles as soon as the **first** input promise settles—whether by **fulfilling** or **rejecting**.
+* **Result:** Adopts the exact fulfilled `value` or rejection `reason` of the winning (first-settled) promise.
+* **Empty iterable (`[]`):** **Stays pending forever.** Because there are no promises in `[]` to ever settle, `await Promise.race([])` will never resolve or reject.
+
+### Code Example (Timeout Pattern)
+```js
+function withTimeout(promise, ms) {
+  let timerId;
+  const timeout = new Promise((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(`Timed out after ${ms}ms`)), ms);
+  });
+
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timerId));
+}
+```
+
+### Gotchas & Trade-offs
+* **Fast rejection fails the race:** If a fast promise rejects before a slow promise resolves, `Promise.race` rejects with that error.
+* **Resource cleanup:** Always clear timers (`clearTimeout`) and consider aborting slower requests when the race finishes early.
+
+---
+
+## 4. `Promise.any` — First Fulfilment Wins
+
+### Mechanics
+* **Settlement:** Resolves as soon as the **first** input promise **fulfils**, ignoring earlier rejections. Rejects **only** if **all** input promises reject.
+* **Result:**
+  * On first fulfilment: resolves with that fulfilled `value`.
+  * When all reject: rejects with an **`AggregateError`**, where `err.errors` is an array of all rejection reasons in **input order**.
+* **Empty iterable (`[]`):** Rejects immediately with an `AggregateError` (`err.errors` is `[]`), since zero promises fulfilled.
+
+### Code Example
+```js
+try {
+  const fastestSuccess = await Promise.any([
+    Promise.reject(new Error("mirror 1 down")),
+    new Promise((res) => setTimeout(() => res("mirror 2 data"), 80)),
+    new Promise((res) => setTimeout(() => res("mirror 3 data"), 150)),
+  ]);
+  console.log(fastestSuccess); // "mirror 2 data"
+} catch (err) {
+  if (err instanceof AggregateError) {
+    console.error("All failed:", err.errors);
+  }
+}
+```
+
+### Gotchas & Trade-offs
+* **Great for redundancy / fallbacks:** Useful when querying multiple mirrors, caches, or fallback providers where any valid response is acceptable.
+* **Error inspection:** Handle `AggregateError` properly—`err.message` alone is generic; inspect `err.errors` for individual failure reasons.
+
+---
+
+## Common Cross-Cutting Rules
+
+1. **Promises start eagerly:** Passing `[fn1(), fn2()]` starts both `fn1` and `fn2` immediately. None of the four combinators schedule lazy execution or limit concurrency.
+2. **Any iterable works:** All four accept arrays, `Set`s, generators, or any iterable, and return a `Promise` that resolves to a standard `Array` (when resolving to a list).
+3. **Concurrency control is separate:** If you have thousands of async tasks and want at most `N` running at once, pool/chunk the tasks rather than passing all promises into `Promise.all` at once.
 ```js
 const withTimeout = (p, ms) =>
   Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('Timeout')), ms))]);
