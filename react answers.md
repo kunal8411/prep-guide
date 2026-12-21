@@ -84,6 +84,54 @@ Myth to avoid in interviews: "the virtual DOM is faster than the DOM". It isn't 
 ### Reconciliation (the diffing algorithm)
 Comparing two arbitrary trees perfectly is O(n³). React uses two assumptions to make it **O(n)**:
 
+Since React 16, React replaced the old Stack Reconciler with the Fiber Reconciler.
+
+The old Stack Reconciler walked through your component tree recursively using JavaScript's call stack. Once it started rendering a big tree, it couldn't stop until the entire tree was finished—freezing user inputs and causing lag. Fiber fixed this by breaking rendering into small, pausable units of work (called "fibers") arranged as a linked list instead of a rigid call stack.
+
+React maintains two trees at the same time (a technique called Double Buffering):
+1. current tree: Represents what is currently on the screen.
+2. workInProgress (WIP) tree: A draft tree React builds in memory during an update.
+
+
+When **beginWork** and **completeWork** finish building the draft tree, React simply flips a single root pointer (root.current = finishedWork) during the Commit phase. Instantly, the draft tree becomes the live tree, and the old tree with stale values is discarded (or recycled for the next render).
+
+** How to Explain This in an Interview (60-Second Script)
+**
+Before React 16, React used a recursive Stack Reconciler that blocked the main thread until the entire tree finished rendering. React Fiber solved this by turning every component into a plain JavaScript object—a Fiber node—connected as a linked list using child, sibling, and return pointers. Because it's a linked list instead of a call stack, React can pause, resume, or abort work based on priority lanes.
+Fiber works in two phases:
+1. First is the Render Phase, which is asynchronous and interruptible. React builds a workInProgress tree in memory using double buffering. It walks down the tree with beginWork to diff components and create child fibers, and walks back up with completeWork to prepare DOM nodes in memory and collect side-effect flags (like updates or deletions).
+2. Second is the Commit Phase, which is synchronous and fast. React takes all the collected flags, applies the DOM updates in one batch, and flips the current root pointer to point to the workInProgress tree—replacing the old UI cleanly without tearing.
+
+##How React Prioritizes High vs. Low Priority Work
+
+1. How React Distinguishes High vs. Low Priority
+
+React automatically tags every update with a priority level ("Lane") based on how the update was triggered:
+• High Priority (Automatic): Direct user actions that need instant visual feedback—like typing in an input box, clicking a button, or scrolling.
+• Normal Priority (Automatic): Background events like API fetch responses or setTimeout callbacks.
+• Low Priority (You Tell React): Heavy UI updates that you explicitly wrap in useTransition or useDeferredValue—like filtering or rendering a massive 5,000-row list.
+(In short: You don't mark high priority—React does that automatically for user actions. You only mark low priority using useTransition so React knows it is safe to delay or pause that work.)
+
+
+2. How React Handles Them (The 5ms Rule)
+
+• High-priority tasks run immediately: When you click or type, React finishes and shows that update on the screen right away without stopping.
+• Low-priority tasks run in 5ms chunks: React works on heavy useTransition tasks in tiny ~5-millisecond slices in memory. After every 5ms, React pauses and checks: "Did the user click or type anything?"
+	• If Yes: React throws away the unfinished low-priority draft, immediately completes and displays the high-priority click or typing on the UI, and then restarts the low-priority work from scratch.
+	• If No: React continues working on the next 5ms chunk until all the low-priority work is 100% done, and then shows it on the screen.
+
+
+
+3. Why This Beats the Old Stack Reconciler
+
+• Old Stack Reconciler: Used a rigid call stack where once a render started, it couldn't stop until the entire tree was finished—freezing user clicks and typing until the slow work ended.
+• New Fiber Reconciler: Breaks work into small, pausable units so urgent user actions can cut in line, keeping the app fast and responsive at all times
+
+
+
+To guarantee the UI always looks complete and consistent, React follows a strict rule: a render is "all or nothing."
+
+
 1. **Different type means a different tree.** If an element changes type (`<div>` → `<span>`, or `<ProfileA>` → `<ProfileB>`), React throws away the old subtree (unmounts it, **losing its state**) and builds the new one from scratch.
 2. **Keys identify children across renders.** In a list, React matches old and new children by `key`, so it can tell "this item moved" from "this item changed".
 
